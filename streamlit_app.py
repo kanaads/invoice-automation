@@ -210,7 +210,14 @@ def read_table(name: str) -> pd.DataFrame:
 # ---------- Layout ----------
 
 runs = _session()
-get_graph()
+try:
+    get_graph()
+except Exception as exc:  # noqa: BLE001 -- surface misconfiguration instead of a raw traceback
+    st.error(
+        "The LLM backend could not be initialised. Set `LLM_BACKEND` and the matching API key "
+        f"(e.g. `XAI_API_KEY`) in `.env` or the app's secrets.\n\n`{type(exc).__name__}`"
+    )
+    st.stop()
 
 with st.sidebar:
     st.title("🧾 Invoice Agent")

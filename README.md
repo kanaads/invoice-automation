@@ -27,7 +27,7 @@ streamlit run streamlit_app.py
 
 ### Web UI
 
-`streamlit_app.py` opens at http://localhost:8501 with three tabs:
+`streamlit_app.py` has three tabs:
 
 - **Process invoice:** pick a sample invoice or upload one, then watch each agent finish live. You see the extracted line items, validation flags, approval reasoning (with the reflection round count) and the full agent trace.
 - **Review queue:** every run paused for human review, with Approve and Reject buttons, a reviewer name and an audit note.
