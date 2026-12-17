@@ -6,7 +6,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 _MODELS = {
-    "groq": "llama-3.3-70b-versatile",
+    "groq": "openai/gpt-oss-120b",
     "gemini": "gemini-2.0-flash",
     "xai": "grok-3",
     "openai": "gpt-4o",
@@ -20,16 +20,17 @@ def get_llm(temperature: float = 0.0):
     backend = os.environ.get("LLM_BACKEND", "groq").lower()
 
     if backend == "groq":
+        model = os.environ.get("GROQ_MODEL") or _MODELS["groq"]
         keys_raw = os.environ.get("GROQ_API_KEYS") or os.environ.get("GROQ_API_KEY", "")
         keys = [k.strip() for k in keys_raw.split(",") if k.strip()]
         if len(keys) > 1:
             from src.invoice_agents.groq_rotation import RotatingChatGroq
 
-            return RotatingChatGroq(api_keys=keys, model=_MODELS["groq"], temperature=temperature)
+            return RotatingChatGroq(api_keys=keys, model=model, temperature=temperature)
 
         from langchain_groq import ChatGroq
 
-        return ChatGroq(model=_MODELS["groq"], temperature=temperature)
+        return ChatGroq(model=model, temperature=temperature)
 
     if backend == "ollama":
         from langchain_ollama import ChatOllama
