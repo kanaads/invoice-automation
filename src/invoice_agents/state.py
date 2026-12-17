@@ -57,6 +57,9 @@ class InvoiceState(TypedDict):
     _critique_verdict: Optional[str]
     _last_critique: Optional[str]
 
+    # Human review writes (only when the graph is built with human_review=True)
+    human_review: Optional[dict]
+
     # Payment writes
     payment_result: Optional[dict]
     rejection_log: Optional[dict]

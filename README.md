@@ -1,6 +1,6 @@
 # Invoice Processing Automation
 
-A multi-agent LangGraph pipeline that automates invoice processing end-to-end: **Ingestion → Validation → Approval → Payment**.
+A multi-agent LangGraph pipeline that automates invoice processing end-to-end: **Ingestion → Validation → Approval → Human review → Payment**.
 
 Designed for finance and accounts-payable workflows where routine invoice processing can be automated while preserving deterministic controls for validation and human oversight for higher-risk decisions.
 
@@ -17,39 +17,61 @@ pip install -r requirements.txt
 # 4. Seed the inventory database
 python main.py --setup
 
-# 5. Run any invoice
+# 5. Run any invoice (pauses and prompts you if human review is required)
 python main.py --invoice_path=data/invoices/invoice_1001.txt
+python main.py --invoice_path=data/invoices/invoice_1001.txt --no_human_review   # fully automatic
+
+# 6. Or use the web UI
+streamlit run streamlit_app.py
 ```
+
+### Web UI
+
+`streamlit_app.py` opens at http://localhost:8501 with three tabs:
+
+- **Process invoice:** pick a sample invoice or upload one, then watch each agent finish live. You see the extracted line items, validation flags, approval reasoning (with the reflection round count) and the full agent trace.
+- **Review queue:** every run paused for human review, with Approve and Reject buttons, a reviewer name and an audit note.
+- **Ledger & inventory:** the live SQLite tables (stock levels, paid invoices, rejections) plus a summary of this session's runs.
+
+Use **Reset demo database** in the sidebar between demos, because payments deduct stock.
 
 ## Architecture
 
 ```mermaid
 flowchart TD
     CLI([CLI: main.py]) --> Orchestrator
+    UI([Streamlit: streamlit_app.py]) --> Orchestrator
     
     subgraph LangGraph Orchestrator
         direction TB
         Ingestion[Ingestion Agent<br><i>Format Router + LLM Extraction</i>]
         Validation[Validation Agent<br><i>Deterministic DB Checks</i>]
         Approval[Approval Agent<br><i>3-way Router + Reflection Loop</i>]
+        Review{{Human Review<br><i>interrupt + resume</i>}}
         Payment[Payment Agent<br><i>Mock API + Stock Deduction</i>]
         
         Ingestion --> Validation
         Validation --> Approval
-        Approval --> Payment
+        Approval -->|"approved & (> $10K or warning flag)"| Review
+        Approval -->|otherwise| Payment
+        Review -->|human approve / reject| Payment
     end
     
     Orchestrator --> Ingestion
 ```
 
-Each stage is its own compiled LangGraph sub-graph (`src/invoice_agents/agents/*/agent.py`), independently testable. The workflow uses SQLite for persistent state and a mock payment API as an external tool; it does not use RAG or long-term conversational memory. Full test suite: `python -m pytest tests/ -v` (90 tests).
+Each stage is its own compiled LangGraph sub-graph (`src/invoice_agents/agents/*/agent.py`), independently testable. The workflow uses SQLite for persistent state and a mock payment API as an external tool; it does not use RAG or long-term conversational memory. Full test suite: `python -m pytest tests/ -v` (100 tests).
 
 ## Scope & Assumptions
 
 Deliberate cuts, so scope is explicit rather than something to infer from the code:
 
-- **CLI-only.** No web UI — `main.py` is the only interface. `streamlit` is in
-  `requirements.txt` but unused; adding a UI is future work, not part of this MVP.
+- **Human review state is in-memory.** Paused runs are checkpointed with LangGraph's
+  `InMemorySaver`, so a pending review is lost if the CLI process or Streamlit server
+  restarts. Swapping in `SqliteSaver` (already in `requirements.txt`) would make reviews
+  survive restarts.
+- **No reviewer authentication or roles.** The reviewer name is free text recorded in the
+  audit trail; there's no login or approval-limit-per-role logic.
 - **Single SQLite file, no concurrency handling.** `data/inventory.db` assumes one
   process at a time; there's no locking/retry strategy for concurrent writers.
 - **Payment is a mock API.** `agents/payment/mock_api.py` simulates a successful
@@ -145,10 +167,29 @@ python main.py --invoice_path=data/invoices/invoice_1004_revised.json   # same i
 
 ---
 
+### 5. Human-in-the-loop review before payment
+
+**Command:**
+```bash
+python main.py --invoice_path=data/invoices/invoice_9001_demo_highvalue.txt   # $11,500, clean
+python main.py --invoice_path=data/invoices/invoice_1014.xml                  # EUR, warning flag
+```
+Or run either one from the Streamlit UI and decide in the **Review queue** tab.
+
+**What it demos:** After the approval agent decides, the orchestrator checks whether a person must sign off. Any APPROVE over $10K, or any APPROVE carrying a non-blocking warning flag (such as `FOREIGN_CURRENCY`), stops at a LangGraph `interrupt()` *before* money moves. The reviewer sees the invoice, the agent's recommendation and reasoning, the number of reflection rounds, and the specific reasons review was triggered. They then approve or reject with a name and an audit note. The run resumes from its checkpoint with `Command(resume=...)`. Ingestion, validation and approval are not re-run, so no extra LLM calls are made.
+
+**Reasoning:** The agent handles the volume and a person handles the risk. Rejections and clean low-value approvals don't need a human, so they skip review. A human REJECT overrides the agent's APPROVE and goes through the same rejection log as validation failures, with the reviewer named in the reasoning.
+
+**Code:** `src/invoice_agents/agents/human_review.py` defines `needs_human_review()` (the trigger rule) and `human_review_node()` (the interrupt payload, decision validation and the audit record written to `state["human_review"]`). `graph.py::build_graph(human_review=True)` wires the conditional edge between approval and payment and compiles with a checkpointer. Tests in `tests/test_human_review.py` stub the LLM, so they run offline.
+
+**Expected result:** the run pauses with `HUMAN REVIEW REQUIRED`. Approve → `PAID` with `human_review.reviewer` set. Reject → `REJECTED` with the reviewer's note in `rejection_log.reasoning`.
+
+---
+
 ## Full regression check
 
 ```bash
 python -m pytest tests/ -v
 ```
 
-90 tests: unit (parsers, DB, flags, rules), integration (each sub-graph), and end-to-end (all 20 official invoices + the stateful duplicate test).
+100 tests: unit (parsers, DB, flags, rules), integration (each sub-graph), human-review interrupt/resume, and end-to-end (all 20 official invoices + the stateful duplicate test). The end-to-end and reflection tests call the configured LLM and take a few minutes; the rest run offline in seconds.
